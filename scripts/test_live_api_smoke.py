@@ -16,6 +16,18 @@ class RecoverySmokeTest(unittest.TestCase):
         encoded = base64.urlsafe_b64encode(b"https://cdn.example.com/hls/title/").decode()
         self.assertIsNone(smoke.resolve_dash_manifest(f"Edge-Cache-Cookie=urlprefix={encoded}:sign=test"))
 
+    def test_movies_use_published_detectors_and_skip_invalid_rows(self):
+        valid = "https://cdn.example.com/movie.mp4"
+        details = {"data": {"resourceDetectors": [
+            {"resolutionList": [{"resourceLink": "https://macdn.aoneroom.com/other/upgrade.mp4"}]},
+            {"resolutionList": [{"resourceLink": valid, "ep": 2}]},
+            {"downloadUrl": valid, "firstSize": "123456"},
+        ]}}
+        with patch.object(smoke, "request") as request:
+            streams = smoke.resolve_playable_streams("movie", 0, 0, "token", details)
+        request.assert_not_called()
+        self.assertEqual(streams, [{"resourceLink": valid, "url": valid, "size": "123456", "_direct_mp4": True}])
+
     def test_signs_decoded_nested_query_like_android_and_upstream(self):
         captured = []
         real_hmac = smoke.hmac.new
