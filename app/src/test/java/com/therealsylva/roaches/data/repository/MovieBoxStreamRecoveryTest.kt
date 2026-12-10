@@ -30,6 +30,35 @@ class MovieBoxStreamRecoveryTest {
         recoverResource = recover, verifyRecovered = verify, maxRecoveries = budget, recoveryTimeoutMs = timeout,
     )
 
+    private suspend fun assertPlaceholder(block: suspend () -> List<StreamSource>) {
+        val failure = runCatching { block() }.exceptionOrNull()
+        assertThat(failure).isInstanceOf(IOException::class.java)
+        assertThat(failure).hasMessageThat().contains("placeholder clip")
+    }
+
+    @Test
+    fun prefersPublishedMovieFilesAndRejectsPlaceholderDetectors() = runBlocking {
+        val movieUrl = "https://cdn.example.com/movie.mp4"
+        val details = JSONObject().put("resourceDetectors", JSONArray().put(
+            JSONObject().put("resolutionList", JSONArray(listOf(
+                row("notice", season = 0, episode = 0),
+                row("movie", movieUrl, season = 0, episode = 0).put("resolution", 720),
+            ))),
+        ))
+        val sources = resolveMovieBoxSources(
+            "movie", 0, 0, null, "TestAgent",
+            fetchPlayInfo = { JSONObject() },
+            fetchExactResources = { error("unnecessary request") },
+            fetchLegacyResources = { error("unnecessary request") },
+            recoverResource = { _, _ -> error("unnecessary request") },
+            verifyRecovered = { error("unnecessary probe") },
+            fetchSubjectDetails = { details },
+        )
+        assertThat(sources.single().url).isEqualTo(movieUrl)
+        assertThat(sources.single().resolution).isEqualTo(720)
+        assertThat(sources.single().headers).containsExactly("User-Agent", "TestAgent")
+    }
+
     @Test
     fun arrayAndNestedEnvelopesPreserveRowsAndPager() {
         val original = listing(row()).put("pager", JSONObject().put("hasMore", true))
@@ -76,8 +105,9 @@ class MovieBoxStreamRecoveryTest {
             row(url = "https://user:password@cdn.example.com/a.mp4"), row(),
         )
         var probes = 0
-        val sources = resolve(recover = { _, _ -> listing(*candidates.toTypedArray()) }, verify = { probes++; true })
-        assertThat(sources).isEmpty()
+        assertPlaceholder {
+            resolve(recover = { _, _ -> listing(*candidates.toTypedArray()) }, verify = { probes++; true })
+        }
         assertThat(probes).isEqualTo(0)
         Unit
     }
@@ -116,7 +146,7 @@ class MovieBoxStreamRecoveryTest {
 
     @Test
     fun unverifiedMediaIsNeverReturned() = runBlocking {
-        assertThat(resolve(verify = { false })).isEmpty()
+        assertPlaceholder { resolve(verify = { false }) }
         Unit
     }
 
@@ -126,19 +156,20 @@ class MovieBoxStreamRecoveryTest {
         val active = AtomicInteger()
         val peak = AtomicInteger()
         var calls = 0
-        val sources = resolve(
-            exact = JSONArray(rows), legacy = { rows }, budget = 3,
-            recover = { id, _ ->
-                calls++
-                val current = active.incrementAndGet()
-                peak.updateAndGet { maxOf(it, current) }
-                delay(5)
-                active.decrementAndGet()
-                listing(row(id, "https://cdn.example.com/$id.mp4"))
-            },
-            verify = { false },
-        )
-        assertThat(sources).isEmpty()
+        assertPlaceholder {
+            resolve(
+                exact = JSONArray(rows), legacy = { rows }, budget = 3,
+                recover = { id, _ ->
+                    calls++
+                    val current = active.incrementAndGet()
+                    peak.updateAndGet { maxOf(it, current) }
+                    delay(5)
+                    active.decrementAndGet()
+                    listing(row(id, "https://cdn.example.com/$id.mp4"))
+                },
+                verify = { false },
+            )
+        }
         assertThat(calls).isEqualTo(3)
         assertThat(peak.get()).isAtMost(2)
         Unit
@@ -146,8 +177,7 @@ class MovieBoxStreamRecoveryTest {
 
     @Test
     fun timesOutRecoveryWithoutCancellingTheCaller() = runBlocking {
-        val sources = resolve(timeout = 10, recover = { _, _ -> delay(100); JSONObject() })
-        assertThat(sources).isEmpty()
+        assertPlaceholder { resolve(timeout = 10, recover = { _, _ -> delay(100); JSONObject() }) }
         Unit
     }
 

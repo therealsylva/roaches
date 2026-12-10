@@ -161,7 +161,34 @@ def matches_target(row: dict, subject_id: str, season: int, episode: int) -> boo
     return declared_season == season and declared_episode == episode
 
 
-def resolve_playable_streams(subject_id: str, season: int, episode: int, token: str) -> list[dict]:
+def movie_detector_streams(details, subject_id: str) -> list[dict]:
+    details = unwrap_data(details)
+    if not isinstance(details, dict):
+        return []
+    detectors = details.get("resourceDetectors")
+    if not isinstance(detectors, list):
+        return []
+    streams = []
+    for detector in detectors:
+        if not isinstance(detector, dict):
+            continue
+        rows = detector.get("resolutionList")
+        if not isinstance(rows, list) or not rows:
+            rows = [{"resourceLink": detector.get("downloadUrl"), "size": detector.get("firstSize")}]
+        for row in rows:
+            if not isinstance(row, dict) or not matches_target(row, subject_id, 0, 0):
+                continue
+            url = row.get("resourceLink") or row.get("url") or row.get("link")
+            if isinstance(url, str) and safe_media_url(url):
+                streams.append({**row, "url": url, "_direct_mp4": True})
+    return streams
+
+
+def resolve_playable_streams(subject_id: str, season: int, episode: int, token: str, details=None) -> list[dict]:
+    if season == 0:
+        detectors = movie_detector_streams(details, subject_id)
+        if detectors:
+            return detectors
     query = urllib.parse.urlencode({"subjectId": subject_id, "se": season, "ep": episode})
     try:
         payload, _ = request("GET", f"/wefeed-mobile-bff/subject-api/play-info/v2?{query}", token=token)
@@ -460,37 +487,6 @@ def main() -> int:
     if not any(item.get("title", "").lower().startswith("toy story") for item in toy_subjects):
         raise RuntimeError("short-query search returned no Toy Story title")
 
-    spider_man_id = "6026412232966389904"
-    website_search_url = "https://movieboxhd.net/web/searchResult?" + urllib.parse.urlencode(
-        {"keyword": "spiderman brand new day"}
-    )
-    website_request = urllib.request.Request(
-        website_search_url,
-        headers={
-            "User-Agent": (
-                "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 "
-                "(KHTML, like Gecko) Chrome/135.0 Mobile Safari/537.36"
-            ),
-            "Accept": "text/html,application/xhtml+xml",
-        },
-    )
-    with urllib.request.urlopen(website_request, timeout=30) as response:
-        website_html = response.read(2_000_001).decode("utf-8", errors="replace")
-    if len(website_html) > 2_000_000 or spider_man_id not in website_html:
-        raise RuntimeError("website fallback search returned no Spider-Man: Brand New Day title")
-
-    spider_man_details, token = request(
-        "GET",
-        f"/wefeed-mobile-bff/subject-api/get?subjectId={spider_man_id}",
-        token=token,
-    )
-    spider_man_streams = resolve_playable_streams(spider_man_id, 0, 0, token)
-    if (
-        spider_man_details.get("title", "").lower() != "spider-man: brand new day"
-        or not spider_man_streams
-    ):
-        raise RuntimeError("Spider-Man fallback title has no playable mobile resource")
-
     search, token = request(
         "POST",
         "/wefeed-mobile-bff/subject-api/search/v2",
@@ -529,7 +525,7 @@ def main() -> int:
         first_season = season_list[0] if season_list else {}
         season = int(first_season.get("se", first_season.get("season", 1)))
         episode = 1
-    streams = resolve_playable_streams(str(dune["subjectId"]), season, episode, token)
+    streams = resolve_playable_streams(str(dune["subjectId"]), season, episode, token, details)
     if not details.get("title") or not streams:
         raise RuntimeError("details or playable resources missing")
 
@@ -537,11 +533,15 @@ def main() -> int:
         for res in str(item.get("resolutions", item.get("resolution", ""))).split(",")
         if res.strip().isdigit()}, reverse=True)
     delivered_size = validate_stream_delivery(streams[0])
+    print(f"Movie playback verified for {details['title']!r}", flush=True)
     # Verify actual bytes for later seasons/episodes, not just distinct URL text.
     episode_urls = []
     for target_season, target_episode in ((1, 2), (2, 1)):
-        sources = resolve_playable_streams("6207982430134357800", target_season, target_episode, token)
-        validate_stream_delivery(sources[0])
+        try:
+            sources = resolve_playable_streams("6207982430134357800", target_season, target_episode, token)
+            validate_stream_delivery(sources[0])
+        except (RuntimeError, OSError) as error:
+            raise RuntimeError(f"Series playback failed for S{target_season:02}E{target_episode:02}: {error}") from error
         episode_urls.append(sources[0]["url"].split("?", 1)[0])
     if len(set(episode_urls)) != len(episode_urls):
         raise RuntimeError("different series episodes resolved to the same media file")

@@ -7,6 +7,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicReference
@@ -49,13 +50,12 @@ internal suspend fun resolveMovieBoxSources(
         null
     }
 
-    var placeholderFound = false
     val (subjectDetails, playInfoPayload) = coroutineScope {
-        val detailsTask = async { attempt { fetchSubjectDetails() } }
+        val detailsTask = if (season == 0) async { attempt { fetchSubjectDetails() } } else null
         val playInfoTask = async { attempt { fetchPlayInfo() } }
-        detailsTask.await() to playInfoTask.await()
+        detailsTask?.await() to playInfoTask.await()
     }
-    placeholderFound = containsMovieBoxNotice(subjectDetails) || containsMovieBoxNotice(playInfoPayload)
+    var placeholderFound = containsMovieBoxNotice(playInfoPayload)
 
     val detectorSources = subjectDetails?.let {
         parseMovieBoxDetectorSources(it, subjectId, season, episode, languageHint, userAgent)
@@ -115,14 +115,12 @@ internal suspend fun resolveMovieBoxSources(
     }
 
     val exactPayload = attempt { fetchExactResources() }
-    placeholderFound = placeholderFound || containsMovieBoxNotice(exactPayload)
     val exactRows = exactPayload?.let { parseResourcePage(it).items }.orEmpty()
     val exact = resolveRows(exactRows)
     if (exact.isNotEmpty()) return exact
 
     // HTTP 200 with empty, malformed or wrong-episode rows also falls back.
     val legacyRows = attempt { fetchLegacyResources() }.orEmpty()
-    placeholderFound = placeholderFound || legacyRows.any(::containsMovieBoxNotice)
     val legacy = resolveRows(legacyRows)
     if (legacy.isNotEmpty()) return legacy
     if (placeholderFound) throw IOException("MovieBox is serving a placeholder clip instead of this title. Try again later.")
