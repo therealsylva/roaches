@@ -57,6 +57,7 @@ class MovieBoxStreamRecoveryTest {
         assertThat(sources.single().url).isEqualTo(movieUrl)
         assertThat(sources.single().resolution).isEqualTo(720)
         assertThat(sources.single().headers).containsExactly("User-Agent", "TestAgent")
+        Unit
     }
 
     @Test

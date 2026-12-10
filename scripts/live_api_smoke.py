@@ -321,7 +321,7 @@ def validate_stream_delivery(stream: dict) -> int:
 
 def request(method: str, path: str, payload: dict | None = None, token: str | None = None):
     body = json.dumps(payload, separators=(",", ":")).encode() if payload is not None else None
-    last_error: Exception | None = None
+    failures = []
     for host in HOSTS:
         url = host + path
         request = urllib.request.Request(url, data=body, method=method)
@@ -334,12 +334,13 @@ def request(method: str, path: str, payload: dict | None = None, token: str | No
                 decoded = json.load(response)
                 return unwrap_data(decoded), next_token
         except urllib.error.HTTPError as error:
-            last_error = RuntimeError(f"{host} returned HTTP {error.code}")
+            failures.append(f"{urllib.parse.urlsplit(host).hostname}: HTTP {error.code}")
             if error.code == 429:
                 time.sleep(0.4)
         except (OSError, ValueError) as error:
+            failures.append(f"{urllib.parse.urlsplit(host).hostname}: {type(error).__name__}")
             last_error = error
-    raise RuntimeError("all provider hosts failed") from last_error
+    raise RuntimeError(f"all provider hosts failed ({'; '.join(failures)})") from None
 
 
 def sports_request(path: str, query: dict[str, str | int]) -> dict:
